@@ -1,0 +1,13 @@
+{
+  "_rules": "status は todo / in_progress / review / done / blocked。1タスク=1回の作業で終わる大きさ。done_when は実際に確認できる条件にする。owner は claude / gemini / me。",
+  "tasks": [
+    {
+      "id": "T001",
+      "title": "docs/goal.md の完成条件を書く",
+      "owner": "me",
+      "status": "todo",
+      "done_when": "goal.md に判定可能な完成条件が3つ以上ある",
+      "notes": ""
+    }
+  ]
+}

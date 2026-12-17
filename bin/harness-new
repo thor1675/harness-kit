@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# harness-new — テンプレートからハーネス一式をプロジェクトに置く（既存ファイルは上書きしない）
+#   harness-new <dir>     例: harness-new ~/research/cifar-baseline
+set -euo pipefail
+TEMPLATE="${HARNESS_HOME:-$HOME/.harness}/template"
+dir="${1:-}"; [[ -z "$dir" ]] && { echo "usage: harness-new <dir>" >&2; exit 2; }
+[[ -d "$TEMPLATE" ]] || { echo "harness-new: テンプレートがありません ($TEMPLATE)。install.sh を先に実行してください" >&2; exit 1; }
+
+mkdir -p "$dir"
+skipped=()
+while IFS= read -r -d '' src; do
+  rel="${src#"$TEMPLATE"/}"
+  dst="$dir/$rel"
+  if [[ -e "$dst" ]]; then
+    cmp -s "$src" "$dst" || skipped+=("$rel")
+  else
+    mkdir -p "$(dirname "$dst")"; cp -p "$src" "$dst"
+  fi
+done < <(find "$TEMPLATE" -type f -print0)
+chmod +x "$dir"/.claude/hooks/*.sh 2>/dev/null || true
+mkdir -p "$dir/work/gemini" "$dir/work/debate"
+
+cd "$dir"
+if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  git init -q
+  echo "git リポジトリを作成しました"
+fi
+# .gitignore に秘密情報の除外を足す（末尾に改行がなければ補ってから追記）
+touch .gitignore
+if ! grep -qxF '.env*' .gitignore; then
+  [[ -s .gitignore && -n "$(tail -c1 .gitignore)" ]] && echo >> .gitignore
+  printf '.env*\n!.env.example\n*.pem\n' >> .gitignore
+fi
+# Gemini に渡した添付のコピー（画像・PDF・大きい資料）は履歴に入れない。依頼文と回答は残す
+if ! grep -qxF 'work/gemini/*/files/' .gitignore; then
+  [[ -s .gitignore && -n "$(tail -c1 .gitignore)" ]] && echo >> .gitignore
+  printf 'work/gemini/*/files/\nwork/gemini/*/input.txt\n' >> .gitignore
+fi
+
+echo "ハーネスを配置しました: $(pwd)"
+if (( ${#skipped[@]} )); then
+  echo
+  echo "!! 既にあったので上書きしなかったファイル（中身を手で統合してください）:"
+  for f in "${skipped[@]}"; do echo "   - $f   （テンプレート: $TEMPLATE/$f）"; done
+  echo "   特に .claude/settings.json（フックと権限）と CLAUDE.md（先頭の @AGENTS.md）は統合しないとハーネスが効きません"
+fi
+echo
+echo "次: docs/goal.md の完成条件を書く → 最初のコミットをする → claude を起動して「/kickoff」"

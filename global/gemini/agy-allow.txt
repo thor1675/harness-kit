@@ -1,0 +1,7 @@
+# agy（Antigravity CLI）の permissions.allow に足す読み取り系ルール。1行に1つ。# 以降はコメント
+# install.sh が ~/.gemini/antigravity-cli/settings.json にマージする（write_file・command などの書き込み・実行系は足さない）
+# 書式: action(target)  例: read_url(arxiv.org)  read_file(/home/me/papers)
+# ask-gemini は作業フォルダの中だけを読むので、ファイル読み取りの許可は通常いらない
+# Web 調査（-r research）で read_url が拒否される場合に、ここへ足す
+# read_url(*) のような全許可は入れない。資料に仕込まれた指示（プロンプトインジェクション）で、
+# 任意の URL に中身を載せて持ち出す経路になる（2025-11 PromptArmor の報告と同じ型）。ドメインを1つずつ足す

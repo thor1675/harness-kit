@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+# ask-gemini — Gemini（Antigravity CLI `agy`）を役割つき・記録つきで1回呼ぶ
+#   ask-gemini [-r role] [-f file]... [-m model] [-o outfile] [-t timeout_sec] "依頼"
+#   -f   画像・PDF・テキストなどを添付する（何度でも指定可）。Gemini がファイルを開いて「目で見る」
+#        PDF は原本に加えてページ画像（PNG）も作って渡す（pdftoppm がある場合）
+#   標準入力：パイプやリダイレクトで渡すと資料（テキスト）として扱う
+#     例: cat paper.txt | ask-gemini -r read "要約して"
+#         ask-gemini -r look -f slides.pdf "文字のはみ出しと重なりを見て"
+#
+# 呼び出しごとに作業フォルダ <プロジェクト>/work/gemini/<日時>-<役割>/（ハーネス外なら ~/.harness/logs/ の下）を作り、
+# そこを Gemini のワークスペースにして実行する。添付はここにコピーし、送った依頼文（prompt.md）と回答（answer.md）も残る。
+# agy にはその回だけの設定（--settings）で deny ルールを渡し、ファイルの書き込み・コマンド実行・ダウンロード・MCP を拒否させる。
+#
+# 環境変数:
+#   HARNESS_GEMINI_BIN  使うコマンド。未指定なら agy（PATH か既定の配置先）、なければ gemini
+#   GEMINI_MODEL        モデル固定（agy models で出る名前。未指定なら CLI の既定）
+#   ASK_GEMINI_TIMEOUT  タイムアウト秒（既定 900）
+#   ASK_GEMINI_PDF_PAGES PDF をページ画像にする最大ページ数（既定 30。0 で画像化しない）
+#   ASK_GEMINI_PDF_DPI  ページ画像の解像度（既定 110）
+set -euo pipefail
+
+HARNESS_HOME="${HARNESS_HOME:-$HOME/.harness}"
+ROLE_DIR="$HARNESS_HOME/roles"
+INLINE_MAX=8000      # これより大きい資料（バイト）は依頼文に埋め込まずファイルで渡す（Windows の引数長上限 32767 文字対策）
+PROMPT_MAX=20000     # 依頼文（引数）の上限（文字）
+PDF_PAGES="${ASK_GEMINI_PDF_PAGES:-30}"
+PDF_DPI="${ASK_GEMINI_PDF_DPI:-110}"
+role=""; model="${GEMINI_MODEL:-}"; out=""; tmo="${ASK_GEMINI_TIMEOUT:-900}"; files=()
+
+usage() {
+  echo "usage: ask-gemini [-r role] [-f file]... [-m model] [-o outfile] [-t sec] \"依頼\"" >&2
+  echo "roles: $(ls "$ROLE_DIR" 2>/dev/null | sed 's/\.md$//' | tr '\n' ' ')" >&2
+  exit 2
+}
+die() { echo "ask-gemini: $*" >&2; exit 1; }
+
+while getopts "r:f:m:o:t:h" opt; do
+  case "$opt" in
+    r) role="$OPTARG" ;; f) files+=("$OPTARG") ;; m) model="$OPTARG" ;; o) out="$OPTARG" ;; t) tmo="$OPTARG" ;;
+    *) usage ;;
+  esac
+done
+shift $((OPTIND - 1))
+prompt="${*:-}"
+[[ -z "$prompt" ]] && usage
+[[ "$tmo" =~ ^[0-9]+$ ]] || die "-t は秒数（整数）で指定してください"
+[[ "$PDF_PAGES" =~ ^[0-9]+$ ]] || die "ASK_GEMINI_PDF_PAGES は整数で指定してください"
+(( ${#prompt} <= PROMPT_MAX )) || die "依頼文が長すぎます。長い資料は標準入力か -f で渡してください（例: cat spec.md | ask-gemini -r devil \"反論して\"）"
+for f in ${files[@]+"${files[@]}"}; do [[ -f "$f" ]] || die "添付ファイルがありません: $f"; done
+
+# Windows（Git Bash）かどうか
+is_win=0; case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) is_win=1 ;; esac
+
+# 使うコマンドを決める
+bin="${HARNESS_GEMINI_BIN:-}"
+if [[ -z "$bin" ]]; then
+  if command -v agy >/dev/null; then bin=agy
+  elif (( is_win )) && [[ -n "${LOCALAPPDATA:-}" && -x "$(cygpath -u "$LOCALAPPDATA")/agy/bin/agy.exe" ]]; then
+    bin="$(cygpath -u "$LOCALAPPDATA")/agy/bin/agy.exe"     # インストール直後で PATH に未反映のとき
+  elif [[ -x "$HOME/.local/bin/agy" ]]; then bin="$HOME/.local/bin/agy"
+  elif command -v gemini >/dev/null; then bin=gemini
+  else die "agy が見つかりません。Antigravity CLI を入れてください（README の「セットアップ」）"; fi
+fi
+command -v "$bin" >/dev/null || [[ -x "$bin" ]] || { echo "ask-gemini: $bin が見つかりません" >&2; exit 127; }
+bin_name="$(basename "$bin")"; bin_name="${bin_name%.exe}"
+
+# プロジェクトのルート：今いる場所から上へ AGENTS.md を探す
+find_root() {
+  local d="$PWD"
+  while [[ "$d" != "/" && -n "$d" ]]; do [[ -f "$d/AGENTS.md" ]] && { echo "$d"; return; }; d="$(dirname "$d")"; done
+  return 1
+}
+if root="$(find_root)"; then logdir="$root/work/gemini"; else root=""; logdir="$HARNESS_HOME/logs"; fi
+stamp="$(date +%Y%m%d-%H%M%S)-$$"
+job="$logdir/$stamp-${role:-ask}"
+mkdir -p "$job"
+job="$(cd "$job" && pwd -P)"
+
+# 保存先。-o はプロジェクト内・~/.harness 内・/dev/null に限る（任意の場所を上書きさせない）
+if [[ -n "$out" && "$out" != "/dev/null" ]]; then
+  mkdir -p "$(dirname "$out")"
+  abs="$(cd "$(dirname "$out")" && pwd -P)/$(basename "$out")"
+  ok=0
+  [[ -n "$root" && "$abs" == "$(cd "$root" && pwd -P)"/* ]] && ok=1
+  [[ "$abs" == "$(cd "$HARNESS_HOME" 2>/dev/null && pwd -P)"/* ]] && ok=1
+  [[ -z "$root" && "$abs" == "$(pwd -P)"/* ]] && ok=1
+  (( ok )) || die "-o はプロジェクト内（または ~/.harness 内）のパスにしてください: $out"
+  out="$abs"
+fi
+
+# 役割プロンプトを前に付ける
+full="$prompt"
+if [[ -n "$role" ]]; then
+  rf="$ROLE_DIR/$role.md"
+  [[ -f "$rf" ]] || { echo "ask-gemini: 役割 '$role' がありません ($rf)" >&2; usage; }
+  full="$(cat "$rf")"$'\n\n## 依頼\n'"$prompt"
+fi
+
+# 資料（標準入力）。パイプかファイルのリダイレクトのときだけ読む（端末や閉じない入力で固まらないように）
+mat="$job/input.txt"; have_mat=0
+if [[ -p /dev/stdin || -f /dev/stdin ]]; then
+  cat > "$mat"; if [[ -s "$mat" ]]; then have_mat=1; else rm -f "$mat"; fi
+fi
+
+native_stdin=0
+if (( have_mat )); then
+  if [[ "$bin_name" == "gemini" ]]; then
+    native_stdin=1                                          # 旧 Gemini CLI は標準入力を依頼文に連結してくれる
+  elif (( $(wc -c < "$mat") <= INLINE_MAX )); then
+    full+=$'\n\n## 資料\n'"$(cat "$mat")"                   # 小さい資料は依頼文に埋め込む
+  else
+    full+=$'\n\n## 資料\nこのフォルダの input.txt を最後まで読んでから答えてください。'
+  fi
+fi
+
+# 添付ファイル。作業フォルダにコピーし、PDF はページ画像も作る
+if (( ${#files[@]} )); then
+  mkdir -p "$job/files"
+  list=""; i=0
+  for f in "${files[@]}"; do
+    i=$((i + 1))
+    base="$(printf '%02d' "$i")-$(basename "$f")"
+    cp "$f" "$job/files/$base"
+    line="- files/$base"
+    lower="$(printf '%s' "$base" | tr '[:upper:]' '[:lower:]')"
+    if [[ "$lower" == *.pdf ]] && (( PDF_PAGES > 0 )) && command -v pdftoppm >/dev/null; then
+      stem="files/${base%.*}-p"
+      if pdftoppm -r "$PDF_DPI" -png -l "$PDF_PAGES" "$job/files/$base" "$job/$stem" 2>/dev/null; then
+        n="$(ls "$job/$stem"*.png 2>/dev/null | wc -l | tr -d ' ')"
+        total=""
+        command -v pdfinfo >/dev/null && total="$(pdfinfo "$job/files/$base" 2>/dev/null | awk '/^Pages:/{print $2}')"
+        line+="（PDF。ページ画像 ${n} 枚: ${stem}-*.png"
+        [[ -n "$total" && "$total" -gt "$n" ]] && line+="。全 ${total} ページ中、先頭 ${n} ページのみ画像化"
+        line+="）"
+      fi
+    fi
+    list+="$line"$'\n'
+  done
+  full+=$'\n\n## 添付ファイル（このフォルダ内）\n'
+  full+=$'次のファイルをファイル読み取りツールで開き、画像とPDFは実際に目で見て確かめてから答えてください。'
+  full+=$'PDF にページ画像があるときは、見た目（配置・はみ出し・重なり・図や表）はページ画像で確認してください。'
+  full+=$'開けなかった・見られなかったファイルがあれば、そのファイル名と「見られなかった」ことを最初に書いてください。推測で答えないでください。\n'
+  full+="$list"
+fi
+
+printf '%s\n' "$full" > "$job/prompt.md"     # 何を送ったかの記録
+
+args=(-p "$full")
+if [[ "$bin_name" == "agy" ]]; then
+  # この回だけの設定で書き込み・コマンド実行・ダウンロード・MCP を拒否する（deny はどのモードより優先。agy 1.5.16 で確認済み）
+  # --mode には default が無い（accept-edits / auto / plan のみ）ので、モードではなく deny で止める
+  deny='{"permissions":{"deny":["write_file(*)","command(*)","unsandboxed(*)","execute_url(*)","download_url(*)","mcp(*)"]}}'
+  args+=(--settings "$deny" --disable-slash-commands --print-timeout "${tmo}s")
+fi
+[[ -n "$model" ]] && args+=(--model "$model")
+
+# Git Bash が引数中の /xxx を Windows パスに書き換えないようにする
+export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
+
+status=0
+ans="$job/answer.md"; errlog="$job/stderr.log"
+if (( native_stdin )); then
+  ( cd "$job" && timeout "$((tmo + 30))" "$bin" "${args[@]}" < "$mat" > "$ans.tmp" 2> "$errlog" ) || status=$?
+else
+  ( cd "$job" && timeout "$((tmo + 30))" "$bin" "${args[@]}" < /dev/null > "$ans.tmp" 2> "$errlog" ) || status=$?
+fi
+
+{
+  echo "<!-- ask-gemini bin=$bin_name role=${role:-none} model=${model:-default} at=$(date '+%F %T') status=$status files=${#files[@]} -->"
+  echo "<!-- prompt: ${prompt//$'\n'/ } -->"
+  echo
+  cat "$ans.tmp"
+} > "$ans"
+rm -f "$ans.tmp"
+[[ -s "$errlog" ]] || rm -f "$errlog"
+[[ -n "$out" && "$out" != "/dev/null" ]] && cp "$ans" "$out"
+
+sed '1,3d' "$ans"
+[[ -f "$errlog" ]] && { echo "--- $bin_name の診断メッセージ（stderr）---" >&2; cat "$errlog" >&2; }
+if [[ $status -eq 124 ]]; then
+  echo "ask-gemini: タイムアウトしました（-t で延ばせます）" >&2
+elif [[ $status -ne 0 ]]; then
+  echo "ask-gemini: $bin_name が終了コード $status で失敗しました（未ログイン・利用上限の可能性。対話で $bin_name を1回起動して確認）" >&2
+elif [[ ! -s "$ans" ]] || [[ "$(sed '1,3d' "$ans" | tr -d '[:space:]')" == "" ]]; then
+  echo "ask-gemini: 応答が空でした（権限不足でツールが拒否された可能性。上の診断メッセージを確認）" >&2
+fi
+echo "→ 記録: $job（prompt.md / answer.md）${out:+ / 保存先: $out}" >&2
+exit "$status"

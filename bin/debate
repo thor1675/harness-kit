@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# debate — Claude と Gemini に議論させ、最後に Claude が結論をまとめる。全文をファイルに残す
+#   debate [-n rounds(1-5)] [-o outfile] "テーマ"
+# 呼び出し回数は Claude n+1 回・Gemini n 回。毎回それまでの全文を渡すので、まずは -n 1 か 2 で
+set -euo pipefail
+rounds=2; out=""
+usage() { echo "usage: debate [-n rounds(1-5)] [-o out] \"テーマ\"" >&2; exit 2; }
+while getopts "n:o:h" opt; do
+  case "$opt" in n) rounds="$OPTARG" ;; o) out="$OPTARG" ;; *) usage ;; esac
+done
+shift $((OPTIND - 1))
+topic="${*:-}"; [[ -z "$topic" ]] && usage
+[[ "$rounds" =~ ^[1-5]$ ]] || { echo "debate: -n は 1〜5 で指定してください" >&2; exit 2; }
+for c in claude ask-gemini; do command -v "$c" >/dev/null || { echo "debate: $c が見つかりません" >&2; exit 127; }; done
+
+# 議論中はプロジェクトのフック（進捗チェック・自動レビュー）を動かさない
+export HARNESS_NO_HOOKS=1
+
+find_root() {
+  local d="$PWD"
+  while [[ "$d" != "/" ]]; do [[ -f "$d/AGENTS.md" ]] && { echo "$d"; return; }; d="$(dirname "$d")"; done
+  return 1
+}
+if [[ -z "$out" ]]; then
+  if root="$(find_root)"; then dir="$root/work/debate"; else dir="${HARNESS_HOME:-$HOME/.harness}/logs"; fi
+  out="$dir/$(date +%Y%m%d-%H%M%S)-debate.md"
+fi
+mkdir -p "$(dirname "$out")"
+
+say() { printf '%s\n' "$*" | tee -a "$out"; }
+turn() { # turn <名前> <コマンド...>  記録全文を標準入力で渡し、失敗したら理由を残して止まる
+  local who="$1" reply; shift
+  if ! reply="$("$@" < "$out")"; then
+    say "（$who の呼び出しに失敗したため中断）"; echo "debate: $who が失敗しました。途中までの記録: $out" >&2; exit 1
+  fi
+  say "$reply"; say ""
+}
+: > "$out"
+say "# 議論: $topic"
+say ""
+
+rules="ルール: 日本語で、400字以内。相手の主張の弱点を具体的に指摘し、自分の案を1つ以上改善すること。根拠の怪しい主張には「未確認」と付けること。ファイルは編集しないこと。"
+
+for ((i = 1; i <= rounds; i++)); do
+  say "## Round $i — Claude"
+  turn Claude claude -p "標準入力はGeminiとの議論の記録です。あなたはClaudeとして次の発言だけを書いてください。$rules"
+  say "## Round $i — Gemini"
+  turn Gemini ask-gemini -o /dev/null "資料はClaudeとの議論の記録です。あなたはGeminiとして次の発言だけを書いてください。$rules"
+done
+
+say "## 結論（Claude がまとめ）"
+turn Claude claude -p "標準入力の議論を踏まえて、(1)合意できた点 (2)割れた点と、どちらが妥当か (3)次に実際にやるべきこと3つ を簡潔にまとめてください。"
+echo "→ 保存先: $out" >&2

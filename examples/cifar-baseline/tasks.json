@@ -1,0 +1,13 @@
+{
+  "_rules": "記入例。status は todo / in_progress / review / done / blocked。",
+  "tasks": [
+    {"id": "T001", "title": "学習スクリプトを configs/ から実行できる形に整理", "owner": "claude", "status": "todo",
+     "done_when": "1コマンドでベースラインとデータ拡張ありの両方の学習が走り、results/ に設定ごと保存される", "notes": ""},
+    {"id": "T002", "title": "CIFAR-10 のデータ拡張の先行研究と報告値を調査", "owner": "gemini", "status": "todo",
+     "done_when": "work/research.md に出典つきで5本以上、各論文の手法・設定・報告精度が表になっている", "notes": ""},
+    {"id": "T003", "title": "比較実験の計画を立てて反論をもらう", "owner": "claude", "status": "todo",
+     "done_when": "work/spec.md に比較条件と判定基準、ask-gemini -r devil の反論への回答がある", "notes": "T002 の後"},
+    {"id": "T004", "title": "先行研究の表を自分で読んで確認", "owner": "me", "status": "todo",
+     "done_when": "重要な2本は原論文を自分で読み、research.md の記述と食い違いがない", "notes": ""}
+  ]
+}
