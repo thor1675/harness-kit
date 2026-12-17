@@ -149,7 +149,7 @@ args=(-p "$full")
 if [[ "$bin_name" == "agy" ]]; then
   # この回だけの設定で書き込み・コマンド実行・ダウンロード・MCP を拒否する（deny はどのモードより優先。agy 1.5.16 で確認済み）
   # --mode には default が無い（accept-edits / auto / plan のみ）ので、モードではなく deny で止める
-  deny='{"permissions":{"deny":["write_file(*)","command(*)","unsandboxed(*)","execute_url(*)","download_url(*)","mcp(*)"]}}'
+  deny='{"permissions":{"deny":["write_file(*)","command(*)","execute_url(*)","download_url(*)","mcp(*)"]}}'
   args+=(--settings "$deny" --disable-slash-commands --print-timeout "${tmo}s")
 fi
 [[ -n "$model" ]] && args+=(--model "$model")

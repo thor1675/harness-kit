@@ -22,5 +22,5 @@
 
 ## Gemini 側の権限
 - `ask-gemini` は呼び出しごとに `work/gemini/<日時>-<役割>/` を作り、そこを agy のワークスペースにして動かす
-- その回だけの設定（`--settings`）で `write_file(*)` `command(*)` `unsandboxed(*)` `execute_url(*)` `download_url(*)` `mcp(*)` を deny する。deny はどのモードより優先される。読めるのはその作業フォルダ（添付のコピー）だけ
+- その回だけの設定（`--settings`）で `write_file(*)` `command(*)` `execute_url(*)` `download_url(*)` `mcp(*)` を deny する。deny はどのモードより優先される。読めるのはその作業フォルダ（添付のコピー）だけ
 - `--dangerously-skip-permissions` を付けると、この前提は崩れる
